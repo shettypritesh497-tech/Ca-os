@@ -1,4 +1,3 @@
-```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -673,4 +672,1701 @@
           </div>
         </div>
         <div class="tb-right">
-          <inp
+          <input id="global-search" class="tb-search" type="search" placeholder="Search syllabus..." aria-label="Search syllabus" />
+          <button id="demo-btn" class="btn" data-action="toggle-demo">Demo Mode</button>
+          <button class="btn btn-icon" data-action="toggle-theme" title="Toggle theme" aria-label="Toggle theme">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="demo-banner">
+        <span>Demo Mode active — isolated in-memory sample data. Your real saved progress is untouched.</span>
+        <button class="btn btn-sm btn-warn" data-action="toggle-demo">Exit Demo</button>
+      </div>
+
+      <main id="main-content"></main>
+    </div>
+
+    <nav id="bottom-nav" aria-label="Mobile navigation"></nav>
+  </div>
+
+  <div id="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-box">
+      <div class="modal-head">
+        <strong id="modal-title" style="font-size:15px">Modal</strong>
+        <button class="btn btn-icon btn-sm" data-action="close-modal" aria-label="Close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <input id="import-input" type="file" accept="application/json" style="display:none" />
+  <div id="toast-wrap"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* -------------------------------------------------------------------
+         1. SAFE STORAGE (try/catch + in-memory fallback)
+         ------------------------------------------------------------------- */
+      const STORAGE_KEY = 'ca_os_state_v3';
+      const THEME_KEY = 'ca_os_theme_v3';
+      const memoryFallback = {};
+
+      function safeGet(key) {
+        try {
+          return window.localStorage ? window.localStorage.getItem(key) : (memoryFallback[key] || null);
+        } catch (e) {
+          return memoryFallback[key] || null;
+        }
+      }
+      function safeSet(key, val) {
+        memoryFallback[key] = val;
+        try {
+          if (window.localStorage) window.localStorage.setItem(key, val);
+        } catch (e) { /* sandboxed iframe / privacy mode */ }
+      }
+      function safeRemove(key) {
+        delete memoryFallback[key];
+        try {
+          if (window.localStorage) window.localStorage.removeItem(key);
+        } catch (e) { /* ignore */ }
+      }
+
+      /* -------------------------------------------------------------------
+         2. UTILITIES & CONSTANTS
+         ------------------------------------------------------------------- */
+      const uid = (p) => `${p || 'id'}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const esc = (s) => String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+      function todayISO() {
+        const d = new Date();
+        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      }
+      function addDaysISO(iso, days) {
+        const parts = String(iso || todayISO()).split('-').map(Number);
+        const dt = new Date(Date.UTC(parts[0] || 2026, (parts[1] || 1) - 1, parts[2] || 1));
+        dt.setUTCDate(dt.getUTCDate() + Number(days || 0));
+        return dt.toISOString().slice(0, 10);
+      }
+      function fmtDate(iso) {
+        if (!iso) return '—';
+        const parts = String(iso).split('-').map(Number);
+        if (parts.length !== 3) return String(iso);
+        const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+        return dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+      }
+      function fmtDay(iso) {
+        const parts = String(iso).split('-').map(Number);
+        const dt = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+        return dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+      }
+      function getWeekDates(anchor) {
+        const parts = String(anchor || todayISO()).split('-').map(Number);
+        const dt = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+        const wd = dt.getUTCDay();
+        const monOffset = wd === 0 ? -6 : 1 - wd;
+        const mon = addDaysISO(anchor || todayISO(), monOffset);
+        return Array.from({ length: 7 }, (_, i) => addDaysISO(mon, i));
+      }
+      function daysToAttempt(dateStr) {
+        const diff = new Date((dateStr || '2028-11-01') + 'T00:00:00') - new Date();
+        return Math.max(0, Math.floor(diff / 86400000));
+      }
+      function fmtHrs(h) {
+        const n = Number(h) || 0;
+        const hrs = Math.floor(n);
+        const mins = Math.round((n - hrs) * 60);
+        if (hrs === 0) return mins + 'm';
+        if (mins === 0) return hrs + 'h';
+        return hrs + 'h ' + mins + 'm';
+      }
+
+      const STUDY_STAGES = [
+        { key: 'lecture', label: 'Lecture' },
+        { key: 'conceptual', label: 'Conceptual' },
+        { key: 'questions', label: 'Q. Practice' },
+        { key: 'icaiSm', label: 'ICAI SM Qs' },
+        { key: 'pyq', label: 'PYQs' },
+        { key: 'rtpMtp', label: 'RTPs / MTPs' },
+      ];
+      const REV_STAGES = [
+        { key: 'rev1', label: 'Rev 1' },
+        { key: 'rev2', label: 'Rev 2' },
+        { key: 'rev3', label: 'Rev 3' },
+      ];
+      const ALL_STAGES = STUDY_STAGES.concat(REV_STAGES);
+      const STATUSES = ['Not started', 'In progress', 'Studied', 'Revised', 'Mastered'];
+      const DAY_TYPES = {
+        office: { label: 'Office Day', cap: 3 },
+        weekend: { label: 'Weekend', cap: 8 },
+        holiday: { label: 'Holiday', cap: 10 },
+        leave: { label: 'Study Leave', cap: 12 },
+      };
+
+      const BASE_REV_INTERVALS = [1, 3, 7, 21];
+      const CONF_MULT = { 1: 0.5, 2: 0.75, 3: 1.0, 4: 1.25, 5: 1.5 };
+
+      function emptyStages() {
+        const o = {};
+        ALL_STAGES.forEach((s) => { o[s.key] = false; });
+        return o;
+      }
+
+      function makeChapter(num, name, extra) {
+        const ex = extra || {};
+        return {
+          id: ex.id || uid('ch'),
+          number: String(num != null ? num : ''),
+          name: String(name || 'Untitled Chapter'),
+          subtopics: Array.isArray(ex.subtopics) ? ex.subtopics.map((st) => ({
+            id: st.id || uid('st'),
+            title: String(st.title || ''),
+            done: Boolean(st.done),
+          })) : [],
+          stages: Object.assign(emptyStages(), ex.stages || {}),
+          confidence: Math.min(5, Math.max(0, Number(ex.confidence) || 0)),
+          estimatedHours: Number(ex.estimatedHours) || 4,
+          actualHours: Number(ex.actualHours) || 0,
+          completionDate: ex.completionDate || '',
+          nextRevisionDate: ex.nextRevisionDate || '',
+          notes: ex.notes || '',
+          status: STATUSES.indexOf(ex.status) >= 0 ? ex.status : 'Not started',
+        };
+      }
+
+      const SUBJECT_TEMPLATES = [
+        {
+          id: 'subj_fr', code: 'FR', name: 'Financial Reporting', color: '#14b8a6',
+          chapters: [
+            ['1', 'Introduction to Indian Accounting Standards (Ind AS)'],
+            ['2', 'Conceptual Framework for Financial Reporting'],
+            ['3', 'Presentation of Financial Statements (Ind AS 1, 7, 34)'],
+            ['4', 'Measurement & Policies (Ind AS 8, 10, 113)'],
+            ['5', 'Assets (Ind AS 2, 16, 20, 36, 38, 40, 105, 116)'],
+            ['6', 'Liabilities & Taxes (Ind AS 12, 19, 23, 37)'],
+            ['7', 'Revenue from Contracts (Ind AS 115)'],
+            ['8', 'Financial Instruments (Ind AS 32, 107, 109)'],
+            ['9', 'Business Combinations (Ind AS 103)'],
+            ['10', 'Consolidation (Ind AS 110, 111, 27, 28)'],
+            ['11', 'First-time Adoption (Ind AS 101) & Reporting'],
+          ],
+        },
+        {
+          id: 'subj_afm', code: 'AFM', name: 'Advanced Financial Management', color: '#0ea5e9',
+          chapters: [
+            ['1', 'Financial Policy and Corporate Strategy'],
+            ['2', 'Risk Management'],
+            ['3', 'Advanced Capital Budgeting Decisions'],
+            ['4', 'Security Analysis & Valuation'],
+            ['5', 'Portfolio Management'],
+            ['6', 'Securitization & Mutual Funds'],
+            ['7', 'Derivatives Analysis and Valuation'],
+            ['8', 'Interest Rate & Forex Risk Management'],
+            ['9', 'International Financial Management'],
+            ['10', 'Business Valuation & Mergers / Acquisitions'],
+            ['11', 'Startup Finance'],
+          ],
+        },
+        {
+          id: 'subj_audit', code: 'Audit', name: 'Advanced Auditing, Assurance and Professional Ethics', color: '#8b5cf6',
+          chapters: [
+            ['1', 'Quality Control (SQC 1 / SA 220)'],
+            ['2', 'Audit Planning, Risk & Internal Control'],
+            ['3', 'Audit Evidence, Completion & Review'],
+            ['4', 'Audit Reporting (SA 700 Series & CARO)'],
+            ['5', 'Specialised Areas & Related Services'],
+            ['6', 'Digital Auditing & Assurance'],
+            ['7', 'Group Audits & Banks / NBFC / PSU Audit'],
+            ['8', 'Internal Audit, Due Diligence & Forensic'],
+            ['9', 'SDG & ESG Assurance'],
+            ['10', 'Professional Ethics & Liabilities'],
+          ],
+        },
+        {
+          id: 'subj_dt', code: 'DT', name: 'Direct Tax', color: '#f59e0b',
+          chapters: [
+            ['1', 'Basic Concepts, Exempt Incomes & Heads'],
+            ['2', 'PGBP & Capital Gains'],
+            ['3', 'Deductions & Assessment of Entities'],
+            ['4', 'Tax Planning, Avoidance & GAAR'],
+            ['5', 'TDS, TCS, Advance Tax & Recovery'],
+            ['6', 'Assessment Procedure, Appeals & Penalties'],
+            ['7', 'Non-Resident Taxation & DTAA'],
+            ['8', 'Transfer Pricing & Documentation'],
+            ['9', 'BEPS, Treaties & Model Conventions'],
+          ],
+        },
+        {
+          id: 'subj_idt', code: 'IDT', name: 'Indirect Tax', color: '#ec4899',
+          chapters: [
+            ['1', 'Supply, Charge of GST & Exemptions'],
+            ['2', 'Place, Time & Value of Supply'],
+            ['3', 'Input Tax Credit (ITC)'],
+            ['4', 'Registration, Invoice & E-Way Bill'],
+            ['5', 'Returns, Payment & Demands'],
+            ['6', 'Appeals, Advance Ruling & Penalties'],
+            ['7', 'Customs Levy, Valuation & Warehousing'],
+            ['8', 'Drawback, Refund & Foreign Trade Policy'],
+          ],
+        },
+      ];
+
+      function createDefaultState() {
+        return {
+          version: 3,
+          attemptDate: '2028-11-01',
+          dailyGoalHrs: 4,
+          subjects: SUBJECT_TEMPLATES.map((t) => ({
+            id: t.id, code: t.code, name: t.name, color: t.color,
+            chapters: t.chapters.map((pair) => makeChapter(pair[0], pair[1])),
+          })),
+          spom: [
+            { id: 'set_a', code: 'Set A', subject: 'Corporate & Economic Laws', requiredHours: 40, hours: 0, status: 'Not Started', assessmentDate: '', mocks: [] },
+            { id: 'set_b', code: 'Set B', subject: 'Strategic Cost & Performance Management', requiredHours: 40, hours: 0, status: 'Not Started', assessmentDate: '', mocks: [] },
+            { id: 'set_c', code: 'Set C', subject: 'International Taxation', requiredHours: 20, hours: 0, status: 'Not Started', assessmentDate: '', mocks: [] },
+            { id: 'set_d', code: 'Set D', subject: 'Constitution of India & Art of Advocacy', requiredHours: 20, hours: 0, status: 'Not Started', assessmentDate: '', mocks: [] },
+          ],
+          timetable: {
+            caps: { office: 3, weekend: 8, holiday: 10, leave: 12 },
+            dateTypes: {},
+            tasks: [],
+          },
+          revisions: [],
+          focusSessions: [],
+          tests: [],
+          libraryItems: [],
+        };
+      }
+
+      function createDemoState() {
+        const s = createDefaultState();
+        const today = todayISO();
+        const frCh = s.subjects[0].chapters[6];
+        if (frCh) {
+          frCh.stages.lecture = true;
+          frCh.stages.conceptual = true;
+          frCh.stages.questions = true;
+          frCh.stages.icaiSm = true;
+          frCh.stages.rev1 = true;
+          frCh.confidence = 4;
+          frCh.actualHours = 6;
+          frCh.status = 'Revised';
+          frCh.nextRevisionDate = today;
+          frCh.subtopics = [
+            { id: uid('st'), title: '5-step revenue model', done: true },
+            { id: uid('st'), title: 'Contract modifications', done: false },
+          ];
+        }
+        s.spom[0].hours = 24;
+        s.spom[0].status = 'In Progress';
+        s.spom[0].mocks = [{ id: uid('m'), label: 'Mock 1', score: 66, total: 100, date: today }];
+        s.timetable.tasks = [
+          { id: uid('t'), title: 'Ind AS 115 practice set', subjectId: 'subj_fr', chapterId: frCh ? frCh.id : '', date: addDaysISO(today, -1), durationHrs: 2, priority: 'High', completed: false },
+          { id: uid('t'), title: 'Forex hedging illustrations', subjectId: 'subj_afm', chapterId: s.subjects[1].chapters[7].id, date: today, durationHrs: 1.5, priority: 'Medium', completed: true },
+        ];
+        s.revisions = [{
+          id: uid('r'), key: 'subj_fr::' + (frCh ? frCh.id : ''), subjectId: 'subj_fr', chapterId: frCh ? frCh.id : '',
+          subjectCode: 'FR', chapterName: frCh ? frCh.name : 'Ind AS 115', stageIndex: 1, confidence: 4, dueDate: today, status: 'pending',
+        }];
+        s.focusSessions = [{ id: uid('f'), subjectId: 'subj_afm', chapterId: '', minutes: 50, completedAt: new Date().toISOString() }];
+        s.tests = [{ id: uid('ts'), subjectId: 'subj_fr', type: 'Chapter Test', title: 'Ind AS 115 Mini Test', score: 34, total: 50, minutes: 90, mistakes: 'Variable consideration', weakAreas: 'Warranties', date: today }];
+        s.libraryItems = [{ id: uid('lib'), subjectId: 'subj_fr', chapterId: frCh ? frCh.id : '', kind: 'Formula', title: '5-Step Model', content: 'Contract -> Performance obligations -> Transaction price -> Allocate -> Recognize', url: '', date: today }];
+        return s;
+      }
+
+      /* Non-destructive v1/v2 -> v3 hydration */
+      function hydrateState(raw) {
+        const base = createDefaultState();
+        if (!raw || typeof raw !== 'object') return base;
+
+        const inSubj = Array.isArray(raw.subjects) ? raw.subjects : [];
+        const subjects = base.subjects.map((tpl) => {
+          const m = inSubj.find((x) => x && (x.id === tpl.id || x.code === tpl.code));
+          if (!m) return tpl;
+          const chs = Array.isArray(m.chapters) && m.chapters.length
+            ? m.chapters.map((c, i) => makeChapter(c.number || i + 1, c.name, c))
+            : tpl.chapters;
+          return { id: m.id || tpl.id, code: m.code || tpl.code, name: m.name || tpl.name, color: m.color || tpl.color, chapters: chs };
+        });
+
+        const inSpom = Array.isArray(raw.spom) ? raw.spom : (Array.isArray(raw.spomSets) ? raw.spomSets : []);
+        const spom = base.spom.map((def) => {
+          const m = inSpom.find((x) => x && x.id === def.id);
+          if (!m) return def;
+          return {
+            id: def.id, code: def.code,
+            subject: m.subject || m.subjectName || def.subject,
+            requiredHours: Number(m.requiredHours) || def.requiredHours,
+            hours: Number(m.hours != null ? m.hours : m.completedHours) || 0,
+            status: m.status || def.status,
+            assessmentDate: m.assessmentDate || '',
+            mocks: Array.isArray(m.mocks) ? m.mocks : (Array.isArray(m.mockScores) ? m.mockScores : []),
+          };
+        });
+
+        const tt = raw.timetable && typeof raw.timetable === 'object' ? raw.timetable : {};
+        const capsSrc = tt.caps || tt.dayTypeLimits || {};
+        return {
+          version: 3,
+          attemptDate: raw.attemptDate || '2028-11-01',
+          dailyGoalHrs: Math.max(0.5, Number(raw.dailyGoalHrs) || 4),
+          subjects,
+          spom,
+          timetable: {
+            caps: {
+              office: Number(capsSrc.office != null ? capsSrc.office : 3),
+              weekend: Number(capsSrc.weekend != null ? capsSrc.weekend : 8),
+              holiday: Number(capsSrc.holiday != null ? capsSrc.holiday : 10),
+              leave: Number(capsSrc.leave != null ? capsSrc.leave : 12),
+            },
+            dateTypes: tt.dateTypes && typeof tt.dateTypes === 'object' ? tt.dateTypes : {},
+            tasks: Array.isArray(tt.tasks) ? tt.tasks.map((t) => ({
+              id: t.id || uid('t'),
+              title: String(t.title || 'Task'),
+              subjectId: t.subjectId || '',
+              chapterId: t.chapterId || '',
+              date: t.date || todayISO(),
+              durationHrs: Number(t.durationHrs) || 1,
+              priority: t.priority || 'Medium',
+              completed: Boolean(t.completed),
+            })) : [],
+          },
+          revisions: Array.isArray(raw.revisions) ? raw.revisions : [],
+          focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
+          tests: Array.isArray(raw.tests) ? raw.tests : [],
+          libraryItems: Array.isArray(raw.libraryItems) ? raw.libraryItems : [],
+        };
+      }
+
+      /* -------------------------------------------------------------------
+         3. APP STATE & COMPUTED HELPERS
+         ------------------------------------------------------------------- */
+      let realState = createDefaultState();
+      let demoState = null;
+      let isDemo = false;
+      let route = 'dashboard';
+      let spomTab = 'set_a';
+      let ttDate = todayISO();
+      let ttView = 'daily';
+      let sylSearch = '';
+      let sylCollapsed = {};
+      let sylExpandedCh = {};
+      let dashQueueTab = 'pending';
+      let libSearch = '';
+      let recoveryPreview = null;
+
+      // Pomodoro timer state
+      const timer = { workMin: 50, breakMin: 10, secLeft: 50 * 60, running: false, mode: 'Focus', subjectId: 'subj_fr', chapterId: '', interval: null };
+
+      function S() { return isDemo && demoState ? demoState : realState; }
+      function persist() { if (!isDemo) safeSet(STORAGE_KEY, JSON.stringify(realState)); }
+
+      function loadInitialState() {
+        try {
+          const raw = safeGet(STORAGE_KEY);
+          realState = raw ? hydrateState(JSON.parse(raw)) : createDefaultState();
+        } catch (e) {
+          realState = createDefaultState();
+        }
+        persist();
+      }
+
+      function getSubj(id) { return S().subjects.find((s) => s.id === id) || null; }
+      function getCh(subjId, chId) {
+        const s = getSubj(subjId);
+        return s ? s.chapters.find((c) => c.id === chId) || null : null;
+      }
+      function chStudyPct(ch) {
+        const done = STUDY_STAGES.filter((st) => Boolean(ch.stages[st.key])).length;
+        return Math.round((done / STUDY_STAGES.length) * 100);
+      }
+      function chRevPct(ch) {
+        const done = REV_STAGES.filter((st) => Boolean(ch.stages[st.key])).length;
+        return Math.round((done / REV_STAGES.length) * 100);
+      }
+      function subjProgress(subj) {
+        const chs = subj.chapters || [];
+        if (!chs.length) return { study: 0, rev: 0, total: 0, mastered: 0 };
+        return {
+          study: Math.round(chs.reduce((a, c) => a + chStudyPct(c), 0) / chs.length),
+          rev: Math.round(chs.reduce((a, c) => a + chRevPct(c), 0) / chs.length),
+          total: chs.length,
+          mastered: chs.filter((c) => c.status === 'Mastered').length,
+        };
+      }
+      function overallProgress() {
+        const all = S().subjects.reduce((acc, s) => acc.concat(s.chapters || []), []);
+        if (!all.length) return { study: 0, rev: 0, total: 0, mastered: 0 };
+        return {
+          study: Math.round(all.reduce((a, c) => a + chStudyPct(c), 0) / all.length),
+          rev: Math.round(all.reduce((a, c) => a + chRevPct(c), 0) / all.length),
+          total: all.length,
+          mastered: all.filter((c) => c.status === 'Mastered').length,
+        };
+      }
+      function getDayType(iso) {
+        const dt = S().timetable.dateTypes[iso];
+        if (dt && DAY_TYPES[dt]) return dt;
+        const p = String(iso).split('-').map(Number);
+        const wd = new Date(p[0], (p[1] || 1) - 1, p[2] || 1).getDay();
+        return (wd === 0 || wd === 6) ? 'weekend' : 'office';
+      }
+      function getDayCap(iso) {
+        const t = getDayType(iso);
+        const v = S().timetable.caps[t];
+        return typeof v === 'number' && !isNaN(v) ? v : DAY_TYPES[t].cap;
+      }
+      function studyHours() {
+        const today = todayISO();
+        const week = getWeekDates(today);
+        const isInWeek = (d) => week.indexOf(d) >= 0;
+        const ttDone = S().timetable.tasks.filter((t) => t.completed);
+        const fLog = S().focusSessions;
+        const todayH = ttDone.filter((t) => t.date === today).reduce((a, t) => a + (Number(t.durationHrs) || 0), 0)
+          + fLog.filter((f) => String(f.completedAt || '').slice(0, 10) === today).reduce((a, f) => a + (Number(f.minutes) || 0) / 60, 0);
+        const weekH = ttDone.filter((t) => isInWeek(t.date)).reduce((a, t) => a + (Number(t.durationHrs) || 0), 0)
+          + fLog.filter((f) => isInWeek(String(f.completedAt || '').slice(0, 10))).reduce((a, f) => a + (Number(f.minutes) || 0) / 60, 0);
+        return { todayH, weekH };
+      }
+      function getStreak() {
+        const set = {};
+        S().timetable.tasks.forEach((t) => { if (t.completed) set[t.date] = true; });
+        S().focusSessions.forEach((f) => { set[String(f.completedAt || '').slice(0, 10)] = true; });
+        let cur = todayISO();
+        if (!set[cur]) cur = addDaysISO(cur, -1);
+        let n = 0;
+        while (set[cur]) { n++; cur = addDaysISO(cur, -1); }
+        return n;
+      }
+      function overdueTasks() {
+        const t = todayISO();
+        return S().timetable.tasks.filter((x) => !x.completed && x.date < t);
+      }
+      function dueRevisions() {
+        const t = todayISO();
+        return S().revisions.filter((r) => r.status === 'pending' && r.dueDate <= t)
+          .sort((a, b) => (a.dueDate !== b.dueDate ? a.dueDate.localeCompare(b.dueDate) : (a.confidence || 3) - (b.confidence || 3)));
+      }
+      function syncRevisionForChapter(subj, ch) {
+        const revDone = REV_STAGES.filter((st) => Boolean(ch.stages[st.key])).length;
+        const stageIdx = Math.min(3, revDone);
+        const base = BASE_REV_INTERVALS[stageIdx] || 7;
+        const mult = CONF_MULT[ch.confidence || 3] || 1.0;
+        const dueDate = addDaysISO(todayISO(), Math.max(1, Math.round(base * mult)));
+        ch.nextRevisionDate = dueDate;
+        const key = subj.id + '::' + ch.id;
+        const ex = S().revisions.find((r) => r.key === key && r.status === 'pending');
+        if (ex) {
+          ex.stageIndex = stageIdx;
+          ex.confidence = ch.confidence || 3;
+          ex.dueDate = dueDate;
+        } else {
+          S().revisions.push({
+            id: uid('rev'), key, subjectId: subj.id, chapterId: ch.id,
+            subjectCode: subj.code, chapterName: ch.name,
+            stageIndex: stageIdx, confidence: ch.confidence || 3, dueDate, status: 'pending',
+          });
+        }
+      }
+
+      /* -------------------------------------------------------------------
+         4. UI HELPERS (Toast, Modal, Copy, SVG Icons)
+         ------------------------------------------------------------------- */
+      function toast(msg, isErr) {
+        const wrap = document.getElementById('toast-wrap');
+        if (!wrap) return;
+        const el = document.createElement('div');
+        el.className = 'toast' + (isErr ? ' err' : '');
+        el.textContent = msg;
+        wrap.appendChild(el);
+        setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 2800);
+      }
+
+      function openModal(title, html) {
+        document.getElementById('modal-title').textContent = title;
+        document.getElementById('modal-body').innerHTML = html;
+        document.getElementById('modal-overlay').classList.add('open');
+      }
+      function closeModal() {
+        document.getElementById('modal-overlay').classList.remove('open');
+      }
+
+      function copyText(text, label) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          toast(label + ' copied.');
+        } catch (e) {
+          toast('Copy failed — select manually.', true);
+        }
+        document.body.removeChild(ta);
+      }
+
+      const NAV = [
+        { id: 'dashboard', label: 'Dashboard', sub: 'Overview, countdown, hours & alerts', icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>' },
+        { id: 'syllabus', label: 'Syllabus Tracker', sub: 'Subject → Chapter → Subtopic tracker', icon: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>' },
+        { id: 'spom', label: 'SPOM Tracker', sub: 'Sets A, B, C & D hours and mocks', icon: '<circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/>' },
+        { id: 'timetable', label: 'Timetable', sub: 'Daily & weekly chapter-linked schedule', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
+        { id: 'revisions', label: 'Revision Scheduler', sub: 'Confidence-scaled spaced repetition', icon: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>' },
+        { id: 'focus', label: 'Focus Mode', sub: 'Pomodoro timer & session history', icon: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' },
+        { id: 'tests', label: 'Test Tracker', sub: 'Mocks, chapter tests & weak areas', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
+        { id: 'analytics', label: 'Analytics', sub: 'Planned vs actual hours & forecast', icon: '<path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/>' },
+        { id: 'library', label: 'Study Library', sub: 'Notes, links, formulas & doubts', icon: '<path d="M4 19.5V4.5A2.5 2.5 0 0 1 6.5 2H19v20H6.5a2.5 2.5 0 0 1 0-5H19"/>' },
+        { id: 'backlog', label: 'Backlog Manager', sub: 'Cap-aware overdue recovery planner', icon: '<path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' },
+        { id: 'backup', label: 'Data & Backup', sub: 'Export, import, reset & PWA files', icon: '<path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/>', hideInSidebarMain: true },
+      ];
+
+      function renderNav() {
+        const sb = document.getElementById('sidebar-nav');
+        if (sb) {
+          sb.innerHTML = NAV.filter((n) => !n.hideInSidebarMain).map((n) => `
+            <button class="nav-btn ${route === n.id ? 'active' : ''}" data-nav="${n.id}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${n.icon}</svg>
+              <span class="sb-text truncate">${esc(n.label)}</span>
+            </button>
+          `).join('');
+        }
+        const bn = document.getElementById('bottom-nav');
+        if (bn) {
+          const tabs = [
+            { id: 'dashboard', label: 'Home', icon: NAV[0].icon },
+            { id: 'syllabus', label: 'Syllabus', icon: NAV[1].icon },
+            { id: 'timetable', label: 'Plan', icon: NAV[3].icon },
+            { id: 'focus', label: 'Focus', icon: NAV[5].icon },
+            { id: 'more', label: 'More', icon: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>' },
+          ];
+          const moreSet = ['spom', 'revisions', 'tests', 'analytics', 'library', 'backlog', 'backup'];
+          bn.innerHTML = tabs.map((t) => {
+            const active = t.id === 'more' ? moreSet.indexOf(route) >= 0 : route === t.id;
+            const attr = t.id === 'more' ? 'data-action="open-more"' : `data-nav="${t.id}"`;
+            return `<button class="bnav-btn ${active ? 'active' : ''}" ${attr}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${t.icon}</svg><span>${t.label}</span></button>`;
+          }).join('');
+        }
+      }
+
+      function renderHeader() {
+        const meta = NAV.find((n) => n.id === route) || NAV[0];
+        document.getElementById('page-title').textContent = meta.label;
+        document.getElementById('page-subtitle').textContent = meta.sub;
+        document.getElementById('demo-banner').classList.toggle('show', isDemo);
+        const demoBtn = document.getElementById('demo-btn');
+        demoBtn.className = isDemo ? 'btn btn-warn' : 'btn';
+        demoBtn.textContent = isDemo ? 'Exit Demo' : 'Demo Mode';
+      }
+
+      /* -------------------------------------------------------------------
+         5. MODULE RENDERERS
+         ------------------------------------------------------------------- */
+      function viewDashboard() {
+        const ov = overallProgress();
+        const hrs = studyHours();
+        const streak = getStreak();
+        const ovDue = overdueTasks();
+        const revDue = dueRevisions();
+        const today = todayISO();
+        const goalHrs = Math.max(0.5, Number(S().dailyGoalHrs) || 4);
+        const goalPct = Math.min(100, Math.round((hrs.todayH / goalHrs) * 100));
+        const todayTasks = S().timetable.tasks.filter((t) => t.date === today);
+        const pendingTasks = S().timetable.tasks.filter((t) => !t.completed);
+        const upcomingTests = S().tests
+          .filter((t) => !t.scheduledDate || t.scheduledDate >= today)
+          .sort((a, b) => String(a.scheduledDate || a.date || '').localeCompare(String(b.scheduledDate || b.date || '')));
+        const spomHoursDone = S().spom.reduce((a, x) => a + (Number(x.hours) || 0), 0);
+        const spomHoursReq = S().spom.reduce((a, x) => a + (Number(x.requiredHours) || 0), 0) || 1;
+        const spomPct = Math.min(100, Math.round((spomHoursDone / spomHoursReq) * 100));
+
+        const queueBody = (() => {
+          if (dashQueueTab === 'revisions') {
+            return revDue.length === 0
+              ? `<p class="small muted">No chapters due for revision today.</p>`
+              : revDue.slice(0, 6).map((r) => `
+                  <div class="list-row">
+                    <span class="small truncate"><strong>${esc(r.subjectCode)}</strong> · ${esc(r.chapterName)}</span>
+                    <div class="row" style="gap:6px">
+                      <span class="pill pill-warn">Conf ${r.confidence || 3}/5</span>
+                      <button class="btn btn-sm btn-primary" data-complete-rev="${esc(r.id)}">Done</button>
+                    </div>
+                  </div>`).join('')
+                + `<div style="margin-top:6px;text-align:right"><button class="btn btn-sm" data-nav="revisions">Open Scheduler →</button></div>`;
+          }
+          if (dashQueueTab === 'tests') {
+            return upcomingTests.length === 0
+              ? `<p class="small muted">No upcoming tests scheduled yet.</p>`
+              : upcomingTests.slice(0, 6).map((t) => {
+                  const s = getSubj(t.subjectId);
+                  return `
+                    <div class="list-row">
+                      <span class="small truncate"><strong>${s ? esc(s.code) : 'Test'}</strong> · ${esc(t.title)}</span>
+                      <span class="pill pill-brand">${fmtDate(t.scheduledDate || t.date)}</span>
+                    </div>`;
+                }).join('')
+                + `<div style="margin-top:6px;text-align:right"><button class="btn btn-sm" data-nav="tests">Open Test Tracker →</button></div>`;
+          }
+          // Default: pending & backlog
+          const combined = ovDue.concat(todayTasks.filter((t) => !t.completed)).concat(
+            pendingTasks.filter((t) => t.date > today).slice(0, 3)
+          );
+          const seen = {};
+          const unique = combined.filter((t) => (seen[t.id] ? false : (seen[t.id] = true)));
+          return unique.length === 0
+            ? `<p class="small muted">All caught up! No pending or overdue tasks.</p>`
+            : unique.slice(0, 6).map((t) => {
+                const sub = getSubj(t.subjectId);
+                const isOver = t.date < today;
+                return `
+                  <label class="list-row" style="cursor:pointer">
+                    <span class="row" style="min-width:0;flex:1">
+                      <input type="checkbox" ${t.completed ? 'checked' : ''} data-toggle-task="${esc(t.id)}" />
+                      <span class="small ${t.completed ? 'muted' : 'bold'} truncate" style="${t.completed ? 'text-decoration:line-through' : ''}">${esc(t.title)}</span>
+                    </span>
+                    <span class="pill ${isOver ? 'pill-danger' : ''}">${sub ? esc(sub.code) : 'Gen'} · ${isOver ? 'Overdue' : fmtDate(t.date)}</span>
+                  </label>`;
+              }).join('')
+              + `<div class="between" style="margin-top:6px">
+                  <button class="btn btn-sm" data-nav="timetable">Timetable →</button>
+                  ${ovDue.length ? `<button class="btn btn-sm btn-warn" data-nav="backlog">Recover ${ovDue.length} Overdue →</button>` : ''}
+                </div>`;
+        })();
+
+        return `
+          <div class="stack">
+            <!-- Row 1: 4 Compact KPI Cards -->
+            <div class="grid g-4">
+              <div class="card">
+                <div class="tiny muted bold">Nov 2028 Countdown</div>
+                <div class="kpi" style="margin-top:6px;color:var(--brand-light)">${daysToAttempt(S().attemptDate)} <span class="small muted">days</span></div>
+                <div class="tiny muted" style="margin-top:4px">${fmtDate(S().attemptDate)}</div>
+              </div>
+
+              <div class="card">
+                <div class="between">
+                  <span class="tiny muted bold">Today's Study</span>
+                  <div class="row" style="gap:3px">
+                    ${[2, 3, 4, 6].map((h) => `<button class="preset-btn ${goalHrs === h ? 'active' : ''}" data-set-goal="${h}">${h}h</button>`).join('')}
+                  </div>
+                </div>
+                <div class="kpi" style="margin-top:6px">${fmtHrs(hrs.todayH)} <span class="small muted">/ ${goalHrs}h</span></div>
+                <div class="bar" style="margin-top:8px"><i style="width:${goalPct}%"></i></div>
+              </div>
+
+              <div class="card">
+                <div class="tiny muted bold">Overall Syllabus</div>
+                <div class="kpi" style="margin-top:6px">${ov.study}%</div>
+                <div class="tiny muted" style="margin-top:4px">Rev ${ov.rev}% · ${ov.mastered}/${ov.total} mastered</div>
+              </div>
+
+              <div class="card">
+                <div class="tiny muted bold">Daily Study Streak</div>
+                <div class="kpi" style="margin-top:6px">${streak} <span class="small muted">days</span></div>
+                <div class="tiny muted" style="margin-top:4px">This week: ${fmtHrs(hrs.weekH)}</div>
+              </div>
+            </div>
+
+            <!-- Row 2: Subject-wise Progress + Unified Action Queue -->
+            <div class="grid g-2">
+              <div class="card stack">
+                <div class="between">
+                  <strong style="font-size:14px">Subject-wise Progress</strong>
+                  <button class="btn btn-sm" data-nav="syllabus">Open Syllabus →</button>
+                </div>
+                ${S().subjects.map((subj) => {
+                  const p = subjProgress(subj);
+                  return `
+                    <div>
+                      <div class="between small" style="margin-bottom:4px">
+                        <span class="bold">${esc(subj.code)} <span class="muted">(${p.total} ch)</span></span>
+                        <span class="muted">Study ${p.study}% · Rev ${p.rev}%</span>
+                      </div>
+                      <div class="bar"><i style="width:${p.study}%;background:${esc(subj.color)}"></i></div>
+                    </div>`;
+                }).join('')}
+                <div>
+                  <div class="between small" style="margin-bottom:4px">
+                    <span class="bold">SPOM <span class="muted">(Sets A–D)</span></span>
+                    <span class="muted">${spomHoursDone}/${spomHoursReq}h (${spomPct}%)</span>
+                  </div>
+                  <div class="bar"><i style="width:${spomPct}%;background:var(--navy-accent)"></i></div>
+                </div>
+              </div>
+
+              <div class="card stack">
+                <div class="tab-bar" role="tablist" aria-label="Action queue">
+                  <button class="tab-btn ${dashQueueTab === 'pending' ? 'active' : ''}" data-queue-tab="pending" role="tab">
+                    Pending &amp; Backlog <span class="tab-count">${ovDue.length + pendingTasks.length}</span>
+                  </button>
+                  <button class="tab-btn ${dashQueueTab === 'revisions' ? 'active' : ''}" data-queue-tab="revisions" role="tab">
+                    Revisions Due <span class="tab-count">${revDue.length}</span>
+                  </button>
+                  <button class="tab-btn ${dashQueueTab === 'tests' ? 'active' : ''}" data-queue-tab="tests" role="tab">
+                    Upcoming Tests <span class="tab-count">${upcomingTests.length}</span>
+                  </button>
+                </div>
+                <div class="stack" style="gap:8px">${queueBody}</div>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      function viewSyllabus() {
+        const q = sylSearch.trim().toLowerCase();
+        return `
+          <div class="stack">
+            <div class="card between">
+              <div class="row" style="flex:1;min-width:200px">
+                <input id="syl-search-input" value="${esc(sylSearch)}" placeholder="Search chapter or subtopic..." style="max-width:280px" />
+              </div>
+              <button class="btn btn-primary" data-action="open-add-chapter">+ Add Chapter</button>
+            </div>
+            ${S().subjects.map((subj) => {
+              const p = subjProgress(subj);
+              const col = Boolean(sylCollapsed[subj.id]);
+              const chs = subj.chapters.filter((ch) => {
+                if (!q) return true;
+                return ch.name.toLowerCase().indexOf(q) >= 0
+                  || ch.number.toLowerCase().indexOf(q) >= 0
+                  || ch.subtopics.some((st) => st.title.toLowerCase().indexOf(q) >= 0);
+              });
+              return `
+                <div class="subj-block">
+                  <div class="subj-head">
+                    <button class="btn" style="border:0;background:transparent;padding:0;font-size:14px" data-toggle-subj="${esc(subj.id)}">
+                      <span>${col ? '▸' : '▾'}</span>
+                      <span style="width:10px;height:10px;border-radius:999px;background:${esc(subj.color)};display:inline-block"></span>
+                      <span class="bold">${esc(subj.code)} — ${esc(subj.name)}</span>
+                    </button>
+                    <div class="row">
+                      <span class="pill pill-brand">Study ${p.study}% · Rev ${p.rev}%</span>
+                      <button class="btn btn-sm" data-add-ch-subj="${esc(subj.id)}">+ Ch</button>
+                    </div>
+                  </div>
+                  ${col ? '' : chs.map((ch, idx) => {
+                    const isOpen = Boolean(sylExpandedCh[ch.id]);
+                    const sPct = chStudyPct(ch);
+                    const rPct = chRevPct(ch);
+                    return `
+                      <div class="ch-row" style="flex-direction:column;align-items:stretch;gap:0;padding:0">
+                        <div class="between" style="padding:12px 16px;gap:12px">
+                          <div style="min-width:0;flex:1">
+                            <div class="row">
+                              <span class="pill">Ch ${esc(ch.number)}</span>
+                              <span class="small bold">${esc(ch.name)}</span>
+                              <span class="pill">${esc(ch.status)}</span>
+                            </div>
+                            <div class="row" style="margin-top:6px;gap:10px">
+                              <div class="bar" style="max-width:140px"><i style="width:${sPct}%;background:${esc(subj.color)}"></i></div>
+                              <span class="tiny muted">Study ${sPct}% · Rev ${rPct}%</span>
+                            </div>
+                          </div>
+                          <button class="btn btn-sm ${isOpen ? 'btn-primary' : ''}" data-expand-ch="${esc(ch.id)}">${isOpen ? 'Close' : 'Expand / Edit'}</button>
+                        </div>
+                        ${isOpen ? `
+                          <div class="ch-drawer stack">
+                            <div class="between">
+                              <div class="tiny muted bold">Stages (click to toggle)</div>
+                              <div class="row">
+                                <button class="btn btn-sm" data-move-ch="${esc(subj.id)}|${esc(ch.id)}|-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                                <button class="btn btn-sm" data-move-ch="${esc(subj.id)}|${esc(ch.id)}|1" ${idx === chs.length - 1 ? 'disabled' : ''}>↓</button>
+                                <button class="btn btn-sm btn-primary" data-edit-ch="${esc(subj.id)}|${esc(ch.id)}">Full Edit</button>
+                                <button class="btn btn-sm btn-danger" data-del-ch="${esc(subj.id)}|${esc(ch.id)}">Delete</button>
+                              </div>
+                            </div>
+                            <div class="stage-grid">
+                              ${ALL_STAGES.map((st) => `<button type="button" class="stage-btn ${ch.stages[st.key] ? 'on' : ''}" data-inline-stage="${esc(subj.id)}|${esc(ch.id)}|${esc(st.key)}">${ch.stages[st.key] ? '✓ ' : ''}${st.label}</button>`).join('')}
+                            </div>
+                            <div class="grid g-3 tiny muted">
+                              <div><strong>Confidence:</strong> ${ch.confidence ? ch.confidence + '/5 ★' : 'Unrated'}</div>
+                              <div><strong>Hours:</strong> Est ${ch.estimatedHours}h / Act ${ch.actualHours}h</div>
+                              <div><strong>Next Rev:</strong> ${fmtDate(ch.nextRevisionDate)}</div>
+                            </div>
+                            ${ch.subtopics.length ? `<div class="tiny muted"><strong>Subtopics (${ch.subtopics.length}):</strong> ${ch.subtopics.map((st) => (st.done ? '✓ ' : '○ ') + esc(st.title)).join(' · ')}</div>` : ''}
+                            ${ch.notes ? `<div class="tiny muted"><strong>Notes:</strong> ${esc(ch.notes)}</div>` : ''}
+                          </div>` : ''}
+                      </div>`;
+                  }).join('')}
+                </div>`;
+            }).join('')}
+          </div>`;
+      }
+
+      function viewSpom() {
+        const cur = S().spom.find((x) => x.id === spomTab) || S().spom[0];
+        const pct = cur.requiredHours > 0 ? Math.min(100, Math.round((cur.hours / cur.requiredHours) * 100)) : 0;
+        return `
+          <div class="stack">
+            <div class="grid g-4">
+              ${S().spom.map((x) => `
+                <button class="card" style="text-align:left;cursor:pointer;border-color:${x.id === cur.id ? 'var(--brand-light)' : 'var(--border)'}" data-spom-tab="${esc(x.id)}">
+                  <div class="between"><span class="bold small">${esc(x.code)}</span><span class="pill pill-brand">${esc(x.status)}</span></div>
+                  <div class="tiny muted truncate" style="margin-top:6px">${esc(x.subject)}</div>
+                  <div class="tiny muted" style="margin-top:6px">${x.hours}/${x.requiredHours} hrs</div>
+                </button>`).join('')}
+            </div>
+            <div class="card stack">
+              <div class="between">
+                <div>
+                  <div class="tiny bold" style="color:var(--brand-light)">${esc(cur.code)}</div>
+                  <div style="font-size:16px;font-weight:800">${esc(cur.subject)}</div>
+                </div>
+                <div class="row">
+                  <button class="btn" data-spom-hrs="${esc(cur.id)}|-1">-1h</button>
+                  <button class="btn btn-primary" data-spom-hrs="${esc(cur.id)}|1">+1h</button>
+                </div>
+              </div>
+              <div class="bar"><i style="width:${pct}%"></i></div>
+              <div class="grid g-3">
+                <label class="field">Subject Name<input data-spom-field="${esc(cur.id)}|subject" value="${esc(cur.subject)}" /></label>
+                <label class="field">Status<select data-spom-field="${esc(cur.id)}|status">
+                  ${['Not Started', 'In Progress', 'Booked', 'Passed'].map((st) => `<option ${cur.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                </select></label>
+                <label class="field">Assessment Date<input type="date" data-spom-field="${esc(cur.id)}|assessmentDate" value="${esc(cur.assessmentDate)}" /></label>
+              </div>
+              <div class="between" style="padding-top:6px;border-top:1px solid var(--border)">
+                <strong class="small">Mock Scores (${cur.mocks.length})</strong>
+                <button class="btn btn-sm btn-primary" data-action="open-spom-mock" data-id="${esc(cur.id)}">+ Log Mock</button>
+              </div>
+              ${cur.mocks.length === 0 ? `<p class="small muted">No mocks logged for ${esc(cur.code)}.</p>` : cur.mocks.map((m) => `
+                <div class="list-row"><span class="small">${esc(m.label)} · ${fmtDate(m.date)}</span><strong class="small">${m.score}/${m.total}</strong></div>
+              `).join('')}
+            </div>
+          </div>`;
+      }
+
+      function viewTimetable() {
+        const dt = getDayType(ttDate);
+        const cap = getDayCap(ttDate);
+        const dayTasks = S().timetable.tasks.filter((t) => t.date === ttDate);
+        const planned = dayTasks.reduce((a, t) => a + (Number(t.durationHrs) || 0), 0);
+
+        return `
+          <div class="stack">
+            <div class="card between">
+              <div class="row">
+                <button class="btn ${ttView === 'daily' ? 'btn-primary' : ''}" data-tt-view="daily">Daily</button>
+                <button class="btn ${ttView === 'weekly' ? 'btn-primary' : ''}" data-tt-view="weekly">Weekly</button>
+                <input type="date" id="tt-date-input" value="${esc(ttDate)}" style="width:auto" />
+              </div>
+              <div class="row">
+                <button class="btn" data-action="open-caps">Day Caps</button>
+                <button class="btn btn-warn" data-action="auto-reschedule">Auto-Reschedule Unfinished</button>
+                <button class="btn btn-primary" data-action="open-add-task">+ Add Task</button>
+              </div>
+            </div>
+            ${ttView === 'daily' ? `
+              <div class="card between">
+                <div class="row">
+                  ${Object.keys(DAY_TYPES).map((k) => `<button class="btn btn-sm ${dt === k ? 'btn-primary' : ''}" data-set-daytype="${k}">${DAY_TYPES[k].label}</button>`).join('')}
+                </div>
+                <span class="pill ${planned > cap ? 'pill-danger' : 'pill-brand'}">Planned ${fmtHrs(planned)} / ${cap}h cap</span>
+              </div>
+              <div class="card stack">
+                ${dayTasks.length === 0 ? `<p class="small muted">No tasks scheduled for ${fmtDate(ttDate)}.</p>` : dayTasks.map((t) => {
+                  const sub = getSubj(t.subjectId);
+                  const ch = getCh(t.subjectId, t.chapterId);
+                  return `
+                    <div class="list-row">
+                      <label class="row" style="flex:1;min-width:0;cursor:pointer">
+                        <input type="checkbox" ${t.completed ? 'checked' : ''} data-toggle-task="${esc(t.id)}" />
+                        <div style="min-width:0">
+                          <div class="small bold" style="${t.completed ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(t.title)}</div>
+                          <div class="tiny muted">${sub ? esc(sub.code) : 'Gen'}${ch ? ' · Ch ' + esc(ch.number) + ': ' + esc(ch.name) : ''} · ${fmtHrs(t.durationHrs)} · ${esc(t.priority)}</div>
+                        </div>
+                      </label>
+                      <button class="btn btn-sm btn-danger" data-del-task="${esc(t.id)}">✕</button>
+                    </div>`;
+                }).join('')}
+              </div>
+            ` : `
+              <div class="grid g-4">
+                ${getWeekDates(ttDate).map((iso) => {
+                  const list = S().timetable.tasks.filter((t) => t.date === iso);
+                  const sum = list.reduce((a, t) => a + (Number(t.durationHrs) || 0), 0);
+                  const c = getDayCap(iso);
+                  return `
+                    <div class="card stack" style="padding:12px">
+                      <div class="between small"><span class="bold">${fmtDay(iso)} ${iso.slice(5)}</span><span class="tiny muted">${fmtHrs(sum)}/${c}h</span></div>
+                      ${list.length === 0 ? `<div class="tiny muted">Open</div>` : list.map((t) => `<div class="card-soft tiny">${esc(t.title)}</div>`).join('')}
+                    </div>`;
+                }).join('')}
+              </div>
+            `}
+          </div>`;
+      }
+
+      function viewRevisions() {
+        const due = dueRevisions();
+        const upcoming = S().revisions.filter((r) => r.status === 'pending' && r.dueDate > todayISO())
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+        return `
+          <div class="grid g-2">
+            <div class="card stack">
+              <strong style="font-size:14px">Due &amp; Overdue Revisions (${due.length})</strong>
+              ${due.length === 0 ? `<p class="small muted">All caught up! Toggle a Revision stage or confidence rating in Syllabus Tracker to schedule cards.</p>` : due.map((r) => `
+                <div class="list-row">
+                  <div style="min-width:0">
+                    <div class="small bold">${esc(r.subjectCode)} · ${esc(r.chapterName)}</div>
+                    <div class="tiny muted">Due ${fmtDate(r.dueDate)} · Conf ${r.confidence || 3}/5 · Stage ${r.stageIndex + 1}</div>
+                  </div>
+                  <button class="btn btn-sm btn-primary" data-complete-rev="${esc(r.id)}">Done</button>
+                </div>`).join('')}
+            </div>
+            <div class="card stack">
+              <strong style="font-size:14px">Upcoming Queue (${upcoming.length})</strong>
+              ${upcoming.length === 0 ? `<p class="small muted">No future revisions scheduled yet.</p>` : upcoming.map((r) => `
+                <div class="list-row">
+                  <span class="small truncate">${esc(r.subjectCode)} · ${esc(r.chapterName)}</span>
+                  <span class="pill pill-brand">${fmtDate(r.dueDate)}</span>
+                </div>`).join('')}
+            </div>
+          </div>`;
+      }
+
+      function viewFocus() {
+        const mins = String(Math.floor(timer.secLeft / 60)).padStart(2, '0');
+        const secs = String(timer.secLeft % 60).padStart(2, '0');
+        const logs = S().focusSessions.slice().reverse().slice(0, 12);
+        return `
+          <div class="grid g-2">
+            <div class="card stack" style="align-items:center;text-align:center;padding:28px 18px">
+              <span class="pill pill-brand">${esc(timer.mode)} Mode</span>
+              <div id="focus-clock" style="font-size:52px;font-weight:800;letter-spacing:-0.03em">${mins}:${secs}</div>
+              <div class="row">
+                <button class="btn btn-primary" data-action="focus-toggle">${timer.running ? 'Pause' : 'Start / Resume'}</button>
+                <button class="btn" data-action="focus-reset">Reset</button>
+              </div>
+              <div class="grid g-3" style="width:100%;margin-top:8px">
+                <label class="field">Subject<select id="focus-subj">${S().subjects.map((s) => `<option value="${s.id}" ${s.id === timer.subjectId ? 'selected' : ''}>${esc(s.code)}</option>`).join('')}</select></label>
+                <label class="field">Focus (min)<input type="number" min="1" id="focus-work" value="${timer.workMin}" /></label>
+                <label class="field">Break (min)<input type="number" min="1" id="focus-break" value="${timer.breakMin}" /></label>
+              </div>
+            </div>
+            <div class="card stack">
+              <strong style="font-size:14px">Study Session History (${S().focusSessions.length})</strong>
+              ${logs.length === 0 ? `<p class="small muted">No focus sessions completed yet.</p>` : logs.map((f) => {
+                const s = getSubj(f.subjectId);
+                return `<div class="list-row"><span class="small">${s ? esc(s.code) : 'Study'} · ${fmtDate(String(f.completedAt || '').slice(0, 10))}</span><span class="pill pill-brand">${f.minutes}m</span></div>`;
+              }).join('')}
+            </div>
+          </div>`;
+      }
+
+      function viewTests() {
+        return `
+          <div class="stack">
+            <div class="between">
+              <strong style="font-size:14px">Mock Exams &amp; Chapter Tests (${S().tests.length})</strong>
+              <button class="btn btn-primary" data-action="open-add-test">+ Log Test</button>
+            </div>
+            <div class="card stack">
+              ${S().tests.length === 0 ? `<p class="small muted">No tests recorded yet.</p>` : S().tests.map((t) => {
+                const s = getSubj(t.subjectId);
+                return `
+                  <div class="list-row">
+                    <div>
+                      <div class="small bold">${s ? esc(s.code) : ''} · ${esc(t.title)} <span class="pill">${esc(t.type)}</span></div>
+                      <div class="tiny muted">${fmtDate(t.date)} · ${t.minutes}m · Mistakes: ${esc(t.mistakes || '—')} · Weak: ${esc(t.weakAreas || '—')}</div>
+                    </div>
+                    <div class="row">
+                      <span class="pill pill-brand">${t.score}/${t.total}</span>
+                      <button class="btn btn-sm btn-danger" data-del-test="${esc(t.id)}">✕</button>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>`;
+      }
+
+      function viewAnalytics() {
+        const week = getWeekDates(todayISO());
+        const rows = week.map((d) => {
+          const planned = S().timetable.tasks.filter((t) => t.date === d).reduce((a, t) => a + (Number(t.durationHrs) || 0), 0);
+          const actual = S().timetable.tasks.filter((t) => t.date === d && t.completed).reduce((a, t) => a + (Number(t.durationHrs) || 0), 0)
+            + S().focusSessions.filter((f) => String(f.completedAt || '').slice(0, 10) === d).reduce((a, f) => a + (Number(f.minutes) || 0) / 60, 0);
+          return { d, planned, actual };
+        });
+        const maxH = Math.max(4, Math.max.apply(null, rows.map((r) => Math.max(r.planned, r.actual))));
+        const totalPlanned = rows.reduce((a, r) => a + r.planned, 0);
+        const totalActual = rows.reduce((a, r) => a + r.actual, 0);
+        const ov = overallProgress();
+        const estText = ov.study > 0 ? Math.round((100 - ov.study) / Math.max(0.5, ov.study / 30)) + ' days est.' : 'Log chapters to forecast';
+
+        return `
+          <div class="stack">
+            <div class="grid g-3">
+              <div class="card"><div class="small muted bold">Weekly Planned</div><div class="kpi" style="margin-top:6px">${fmtHrs(totalPlanned)}</div></div>
+              <div class="card"><div class="small muted bold">Weekly Actual</div><div class="kpi" style="margin-top:6px;color:var(--brand-light)">${fmtHrs(totalActual)}</div></div>
+              <div class="card"><div class="small muted bold">Completion Forecast</div><div class="kpi" style="margin-top:6px;font-size:20px">${estText}</div></div>
+            </div>
+            <div class="card">
+              <div class="between"><strong style="font-size:14px">Planned vs Actual Hours (This Week)</strong><span class="tiny muted">Grey: Planned · Teal: Actual</span></div>
+              <div class="chart-grid">
+                ${rows.map((r) => `
+                  <div class="chart-col">
+                    <div class="chart-bars">
+                      <div class="c-bar c-plan" style="height:${Math.round((r.planned / maxH) * 100)}%" title="Planned ${fmtHrs(r.planned)}"></div>
+                      <div class="c-bar c-act" style="height:${Math.round((r.actual / maxH) * 100)}%" title="Actual ${fmtHrs(r.actual)}"></div>
+                    </div>
+                    <span class="tiny muted bold">${fmtDay(r.d)}</span>
+                  </div>`).join('')}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      function viewLibrary() {
+        const q = libSearch.trim().toLowerCase();
+        const items = S().libraryItems.filter((it) => !q || it.title.toLowerCase().indexOf(q) >= 0 || it.content.toLowerCase().indexOf(q) >= 0);
+        return `
+          <div class="stack">
+            <div class="card between">
+              <input id="lib-search-input" value="${esc(libSearch)}" placeholder="Search notes, formulas, links, doubts..." style="max-width:300px" />
+              <button class="btn btn-primary" data-action="open-add-lib">+ Add Item</button>
+            </div>
+            <div class="grid g-2">
+              ${items.length === 0 ? `<div class="card small muted">No study library items yet.</div>` : items.map((it) => {
+                const s = getSubj(it.subjectId);
+                return `
+                  <div class="card stack">
+                    <div class="between">
+                      <span class="pill pill-brand">${s ? esc(s.code) : 'Gen'} · ${esc(it.kind)}</span>
+                      <button class="btn btn-sm btn-danger" data-del-lib="${esc(it.id)}">✕</button>
+                    </div>
+                    <strong class="small">${esc(it.title)}</strong>
+                    <div class="small muted">${esc(it.content)}</div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>`;
+      }
+
+      function viewBacklog() {
+        const ov = overdueTasks();
+        return `
+          <div class="stack">
+            <div class="card between">
+              <div>
+                <strong style="font-size:14px">Backlog Recovery Manager</strong>
+                <div class="small muted">${ov.length} overdue incomplete task(s)</div>
+              </div>
+              <div class="row">
+                <button class="btn" data-action="preview-recovery">Preview Recovery Plan</button>
+                <button class="btn btn-primary" data-action="apply-recovery" ${!recoveryPreview || !recoveryPreview.blocks.length ? 'disabled' : ''}>Apply Recovery</button>
+              </div>
+            </div>
+            ${recoveryPreview ? `
+              <div class="card stack">
+                <strong class="small">Preview: ${recoveryPreview.blocks.length} recovery block(s) within daily caps</strong>
+                ${recoveryPreview.blocks.map((b) => `<div class="list-row"><span class="small">${esc(b.title)}</span><span class="pill pill-brand">${fmtDate(b.date)} · ${fmtHrs(b.durationHrs)}</span></div>`).join('')}
+              </div>` : ''}
+            <div class="card stack">
+              <strong class="small">Overdue Tasks</strong>
+              ${ov.length === 0 ? `<p class="small muted">Zero overdue tasks.</p>` : ov.map((t) => `
+                <div class="list-row"><span class="small bold">${esc(t.title)}</span><span class="pill pill-danger">${fmtDate(t.date)} · ${fmtHrs(t.durationHrs)}</span></div>
+              `).join('')}
+            </div>
+          </div>`;
+      }
+
+      const MANIFEST_SNIPPET = JSON.stringify({
+        id: '/ca-os/', name: 'CA OS — CA Final Command Centre', short_name: 'CA OS',
+        start_url: './', scope: './', display: 'standalone',
+        background_color: '#09090b', theme_color: '#0f766e',
+        icons: [
+          { src: './icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: './icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+        ],
+      }, null, 2);
+
+      const SW_SNIPPET = [
+        'const CACHE = "ca-os-v3-shell";',
+        'const ASSETS = ["./", "./index.html", "./manifest.webmanifest"];',
+        'self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });',
+        'self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });',
+        'self.addEventListener("fetch", e => { if (e.request.method !== "GET") return; e.respondWith(caches.match(e.request).then(r => r || fetch(e.request).catch(() => caches.match("./index.html")))); });',
+      ].join('\n');
+
+      function viewBackup() {
+        const canSw = (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+        return `
+          <div class="stack">
+            <div class="card stack">
+              <strong style="font-size:14px">Backup &amp; Restore (Key: ${STORAGE_KEY})</strong>
+              <div class="row">
+                <button class="btn btn-primary" data-action="export-json">Export JSON Backup</button>
+                <button class="btn" data-action="trigger-import">Import JSON Backup</button>
+                <button class="btn btn-danger" data-action="reset-real">Reset Real Data</button>
+              </div>
+              <div class="tiny muted">${canSw ? 'Origin supports Service Worker registration via the button below.' : 'SW registration disabled on this origin (only enabled on https: or localhost).'}</div>
+              ${canSw ? `<div><button class="btn btn-sm" data-action="register-sw">Register ./sw.js Manually</button></div>` : ''}
+            </div>
+            <div class="card stack">
+              <div class="between"><strong class="small">1. manifest.webmanifest</strong><button class="btn btn-sm" data-action="copy-manifest">Copy</button></div>
+              <pre class="codebox">${esc(MANIFEST_SNIPPET)}</pre>
+            </div>
+            <div class="card stack">
+              <div class="between"><strong class="small">2. sw.js (Offline App Shell)</strong><button class="btn btn-sm" data-action="copy-sw">Copy</button></div>
+              <pre class="codebox">${esc(SW_SNIPPET)}</pre>
+            </div>
+          </div>`;
+      }
+
+      function render() {
+        const main = document.getElementById('main-content');
+        try {
+          renderNav();
+          renderHeader();
+          const map = {
+            dashboard: viewDashboard, syllabus: viewSyllabus, spom: viewSpom,
+            timetable: viewTimetable, revisions: viewRevisions, focus: viewFocus,
+            tests: viewTests, analytics: viewAnalytics, library: viewLibrary,
+            backlog: viewBacklog, backup: viewBackup,
+          };
+          main.innerHTML = (map[route] || viewDashboard)();
+        } catch (err) {
+          main.innerHTML = `<div class="err-banner"><strong>Render error:</strong> ${esc(err && err.message ? err.message : String(err))}</div>`;
+        }
+      }
+
+      /* -------------------------------------------------------------------
+         6. MODALS & ACTIONS
+         ------------------------------------------------------------------- */
+      function openChapterModal(subjId, chId) {
+        const subj = getSubj(subjId) || S().subjects[0];
+        const ch = chId ? getCh(subj.id, chId) : null;
+        openModal(ch ? 'Edit Chapter — ' + subj.code : 'Add Chapter', `
+          <form id="ch-form" class="stack" data-subj="${esc(subj.id)}" data-ch="${esc(ch ? ch.id : '')}">
+            <div class="grid g-3">
+              <label class="field">Ch #<input name="number" required value="${esc(ch ? ch.number : '')}" placeholder="1" /></label>
+              <label class="field" style="grid-column:span 2">Chapter Name<input name="name" required value="${esc(ch ? ch.name : '')}" /></label>
+            </div>
+            <div class="grid g-3">
+              <label class="field">Status<select name="status">${STATUSES.map((st) => `<option ${((ch && ch.status) || 'Not started') === st ? 'selected' : ''}>${st}</option>`).join('')}</select></label>
+              <label class="field">Confidence (1–5)<select name="confidence">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${(ch ? ch.confidence : 0) === n ? 'selected' : ''}>${n === 0 ? 'Unrated' : n + ' ★'}</option>`).join('')}</select></label>
+              <label class="field">Est / Act Hours<div class="row" style="flex-wrap:nowrap"><input type="number" step="0.5" min="0" name="est" value="${ch ? ch.estimatedHours : 4}" /><input type="number" step="0.5" min="0" name="act" value="${ch ? ch.actualHours : 0}" /></div></label>
+            </div>
+            <div class="grid g-2">
+              <label class="field">Completion Date<input type="date" name="completionDate" value="${esc(ch ? ch.completionDate : '')}" /></label>
+              <label class="field">Next Revision Date<input type="date" name="nextRevisionDate" value="${esc(ch ? ch.nextRevisionDate : '')}" /></label>
+            </div>
+            ${ch ? `
+              <div>
+                <div class="tiny muted bold" style="margin-bottom:6px">Stages (click to toggle)</div>
+                <div class="stage-grid">
+                  ${ALL_STAGES.map((st) => `<button type="button" class="stage-btn ${ch.stages[st.key] ? 'on' : ''}" data-modal-stage="${esc(st.key)}">${ch.stages[st.key] ? '✓ ' : ''}${st.label}</button>`).join('')}
+                </div>
+              </div>
+              <div class="card-soft stack">
+                <div class="between"><span class="tiny bold">Subtopics (${ch.subtopics.length})</span><button type="button" class="btn btn-sm" data-action="modal-add-sub">+ Add</button></div>
+                <div id="modal-sub-list" class="stack" style="gap:6px">
+                  ${ch.subtopics.map((st) => `
+                    <div class="between tiny">
+                      <label class="row" style="cursor:pointer"><input type="checkbox" ${st.done ? 'checked' : ''} data-modal-sub-toggle="${esc(st.id)}" /><span>${esc(st.title)}</span></label>
+                      <button type="button" class="btn btn-sm btn-danger" data-modal-sub-del="${esc(st.id)}">✕</button>
+                    </div>`).join('')}
+                </div>
+              </div>` : ''}
+            <label class="field">Personal Notes &amp; Doubts<textarea name="notes" rows="2">${esc(ch ? ch.notes : '')}</textarea></label>
+            <div class="row" style="justify-content:flex-end">
+              <button type="button" class="btn" data-action="close-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary">Save Chapter</button>
+            </div>
+          </form>`);
+      }
+
+      function computeRecoveryPlan() {
+        const today = todayISO();
+        const ov = overdueTasks();
+        const used = {};
+        S().timetable.tasks.forEach((t) => { if (t.date >= today) used[t.date] = (used[t.date] || 0) + (Number(t.durationHrs) || 1); });
+        const blocks = [];
+        ov.forEach((t) => {
+          let rem = Math.max(0.5, Number(t.durationHrs) || 1);
+          for (let i = 0; i < 30 && rem > 0; i++) {
+            const d = addDaysISO(today, i);
+            const free = Math.max(0, getDayCap(d) - (used[d] || 0));
+            if (free < 0.5) continue;
+            const take = Math.min(free, rem);
+            used[d] = (used[d] || 0) + take;
+            rem = Math.round((rem - take) * 100) / 100;
+            blocks.push({ sourceId: t.id, title: t.title, subjectId: t.subjectId, chapterId: t.chapterId, date: d, durationHrs: take, priority: t.priority });
+          }
+        });
+        return { blocks };
+      }
+
+      /* -------------------------------------------------------------------
+         7. GLOBAL EVENT DELEGATION ON #app & #modal-overlay
+         ------------------------------------------------------------------- */
+      document.getElementById('app').addEventListener('click', (e) => {
+        const navEl = e.target.closest('[data-nav]');
+        if (navEl) { route = navEl.getAttribute('data-nav'); recoveryPreview = null; render(); return; }
+
+        const actEl = e.target.closest('[data-action]');
+        if (actEl) {
+          const act = actEl.getAttribute('data-action');
+          if (act === 'toggle-sidebar') { document.getElementById('sidebar').classList.toggle('collapsed'); return; }
+          if (act === 'toggle-theme') {
+            const isDark = document.documentElement.classList.toggle('dark');
+            safeSet(THEME_KEY, isDark ? 'dark' : 'light');
+            return;
+          }
+          if (act === 'toggle-demo') {
+            isDemo = !isDemo;
+            if (isDemo && !demoState) demoState = createDemoState();
+            toast(isDemo ? 'Demo Mode ON (isolated).' : 'Demo Mode OFF (real data).');
+            render();
+            return;
+          }
+          if (act === 'open-more') {
+            openModal('All Modules', `<div class="grid g-2">${['spom', 'revisions', 'tests', 'analytics', 'library', 'backlog', 'backup'].map((id) => {
+              const n = NAV.find((x) => x.id === id);
+              return `<button class="btn" style="justify-content:flex-start;padding:12px" data-more-nav="${n.id}">${esc(n.label)}</button>`;
+            }).join('')}</div>`);
+            return;
+          }
+          if (act === 'open-add-chapter') { openChapterModal(S().subjects[0].id, null); return; }
+          if (act === 'open-add-task') {
+            const first = S().subjects[0];
+            openModal('Add Timetable Task', `
+              <form id="task-form" class="stack">
+                <label class="field">Task Title<input name="title" required placeholder="Solve Ind AS 115 Qs" /></label>
+                <div class="grid g-2">
+                  <label class="field">Subject<select name="subjectId" id="tf-subj">${S().subjects.map((s) => `<option value="${s.id}">${esc(s.code)}</option>`).join('')}</select></label>
+                  <label class="field">Chapter<select name="chapterId" id="tf-ch"><option value="">General</option>${first.chapters.map((c) => `<option value="${c.id}">Ch ${esc(c.number)}: ${esc(c.name)}</option>`).join('')}</select></label>
+                </div>
+                <div class="grid g-3">
+                  <label class="field">Date<input type="date" name="date" required value="${esc(ttDate)}" /></label>
+                  <label class="field">Hours<input type="number" step="0.5" min="0.5" name="durationHrs" value="1.5" /></label>
+                  <label class="field">Priority<select name="priority"><option>High</option><option selected>Medium</option><option>Low</option></select></label>
+                </div>
+                <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+              </form>`);
+            return;
+          }
+          if (act === 'open-caps') {
+            const c = S().timetable.caps;
+            openModal('Daily Available Hour Caps', `
+              <form id="caps-form" class="grid g-2">
+                ${Object.keys(DAY_TYPES).map((k) => `<label class="field">${DAY_TYPES[k].label}<input type="number" step="0.5" min="0" name="${k}" value="${c[k]}" /></label>`).join('')}
+                <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save Caps</button></div>
+              </form>`);
+            return;
+          }
+          if (act === 'auto-reschedule') {
+            const plan = computeRecoveryPlan();
+            if (!plan.blocks.length) { toast('No overdue tasks to reschedule.'); return; }
+            const ids = {};
+            plan.blocks.forEach((b) => { ids[b.sourceId] = true; });
+            S().timetable.tasks = S().timetable.tasks.filter((t) => !ids[t.id]).concat(plan.blocks.map((b) => ({
+              id: uid('t'), title: b.title, subjectId: b.subjectId, chapterId: b.chapterId, date: b.date, durationHrs: b.durationHrs, priority: b.priority, completed: false,
+            })));
+            persist();
+            toast('Rescheduled into ' + plan.blocks.length + ' block(s).');
+            render();
+            return;
+          }
+          if (act === 'open-spom-mock') {
+            const sid = actEl.getAttribute('data-id');
+            openModal('Log SPOM Mock Score', `
+              <form id="spom-mock-form" data-id="${esc(sid)}" class="stack">
+                <label class="field">Label<input name="label" required placeholder="Mock 1" /></label>
+                <div class="grid g-2"><label class="field">Score<input type="number" name="score" required min="0" /></label><label class="field">Total<input type="number" name="total" required min="1" value="100" /></label></div>
+                <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+              </form>`);
+            return;
+          }
+          if (act === 'focus-toggle') {
+            timer.running = !timer.running;
+            render();
+            return;
+          }
+          if (act === 'focus-reset') {
+            timer.running = false;
+            timer.mode = 'Focus';
+            timer.secLeft = timer.workMin * 60;
+            render();
+            return;
+          }
+          if (act === 'open-add-test') {
+            openModal('Log / Schedule Test', `
+              <form id="test-form" class="stack">
+                <div class="grid g-2">
+                  <label class="field">Subject<select name="subjectId">${S().subjects.map((s) => `<option value="${s.id}">${esc(s.code)}</option>`).join('')}</select></label>
+                  <label class="field">Type<select name="type"><option>Mock Exam</option><option>RTP/MTP</option><option>Chapter Test</option></select></label>
+                </div>
+                <div class="grid g-2">
+                  <label class="field">Title<input name="title" required placeholder="Full Mock 1" /></label>
+                  <label class="field">Test Date<input type="date" name="scheduledDate" value="${esc(addDaysISO(todayISO(), 7))}" /></label>
+                </div>
+                <div class="grid g-3">
+                  <label class="field">Score<input type="number" name="score" required /></label>
+                  <label class="field">Total<input type="number" name="total" value="100" required /></label>
+                  <label class="field">Minutes<input type="number" name="minutes" value="180" required /></label>
+                </div>
+                <label class="field">Mistakes<input name="mistakes" placeholder="Time management, Ind AS 109" /></label>
+                <label class="field">Weak Areas<input name="weakAreas" placeholder="Hedge accounting" /></label>
+                <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+              </form>`);
+            return;
+          }
+          if (act === 'open-add-lib') {
+            openModal('Add Study Library Item', `
+              <form id="lib-form" class="stack">
+                <div class="grid g-2">
+                  <label class="field">Subject<select name="subjectId">${S().subjects.map((s) => `<option value="${s.id}">${esc(s.code)}</option>`).join('')}</select></label>
+                  <label class="field">Type<select name="kind"><option>Note</option><option>Formula Sheet</option><option>Link</option><option>Important Q</option><option>Doubt</option></select></label>
+                </div>
+                <label class="field">Title<input name="title" required /></label>
+                <label class="field">Content / URL<textarea name="content" rows="3" required></textarea></label>
+                <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+              </form>`);
+            return;
+          }
+          if (act === 'preview-recovery') { recoveryPreview = computeRecoveryPlan(); render(); return; }
+          if (act === 'apply-recovery' && recoveryPreview && recoveryPreview.blocks.length) {
+            const ids = {};
+            recoveryPreview.blocks.forEach((b) => { ids[b.sourceId] = true; });
+            S().timetable.tasks = S().timetable.tasks.filter((t) => !ids[t.id]).concat(recoveryPreview.blocks.map((b) => ({
+              id: uid('t'), title: '[Recovery] ' + b.title, subjectId: b.subjectId, chapterId: b.chapterId, date: b.date, durationHrs: b.durationHrs, priority: b.priority, completed: false,
+            })));
+            recoveryPreview = null;
+            persist();
+            toast('Recovery plan applied.');
+            render();
+            return;
+          }
+          if (act === 'export-json') {
+            const blob = new Blob([JSON.stringify({ app: 'CA OS', version: 3, exportedAt: new Date().toISOString(), data: realState }, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'ca-os-v3-backup-' + todayISO() + '.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            toast('Backup exported.');
+            return;
+          }
+          if (act === 'trigger-import') { document.getElementById('import-input').click(); return; }
+          if (act === 'reset-real') {
+            openModal('Reset Real Data', `<p class="small muted">This clears all saved real progress and restores clean Nov 2028 templates.</p><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-action="close-modal">Cancel</button><button class="btn btn-danger" data-action="confirm-reset">Reset</button></div>`);
+            return;
+          }
+          if (act === 'copy-manifest') { copyText(MANIFEST_SNIPPET, 'manifest.webmanifest'); return; }
+          if (act === 'copy-sw') { copyText(SW_SNIPPET, 'sw.js'); return; }
+          if (act === 'register-sw') {
+            if (navigator.serviceWorker) {
+              navigator.serviceWorker.register('./sw.js').then(() => toast('Service Worker registered.')).catch((err) => toast('SW failed: ' + err.message, true));
+            }
+            return;
+          }
+        }
+
+        const tSubj = e.target.closest('[data-toggle-subj]');
+        if (tSubj) { const id = tSubj.getAttribute('data-toggle-subj'); sylCollapsed[id] = !sylCollapsed[id]; render(); return; }
+        const qTab = e.target.closest('[data-queue-tab]');
+        if (qTab) { dashQueueTab = qTab.getAttribute('data-queue-tab'); render(); return; }
+        const expCh = e.target.closest('[data-expand-ch]');
+        if (expCh) { const id = expCh.getAttribute('data-expand-ch'); sylExpandedCh[id] = !sylExpandedCh[id]; render(); return; }
+        const inStage = e.target.closest('[data-inline-stage]');
+        if (inStage) {
+          const p = inStage.getAttribute('data-inline-stage').split('|');
+          const subj = getSubj(p[0]);
+          const ch = getCh(p[0], p[1]);
+          if (subj && ch) {
+            ch.stages[p[2]] = !ch.stages[p[2]];
+            if (REV_STAGES.some((x) => x.key === p[2]) && ch.stages[p[2]]) syncRevisionForChapter(subj, ch);
+            persist();
+            render();
+          }
+          return;
+        }
+        const addChSubj = e.target.closest('[data-add-ch-subj]');
+        if (addChSubj) { openChapterModal(addChSubj.getAttribute('data-add-ch-subj'), null); return; }
+        const editCh = e.target.closest('[data-edit-ch]');
+        if (editCh) { const p = editCh.getAttribute('data-edit-ch').split('|'); openChapterModal(p[0], p[1]); return; }
+        const moveCh = e.target.closest('[data-move-ch]');
+        if (moveCh) {
+          const p = moveCh.getAttribute('data-move-ch').split('|');
+          const s = getSubj(p[0]);
+          const i = s ? s.chapters.findIndex((c) => c.id === p[1]) : -1;
+          const j = i + Number(p[2]);
+          if (s && i >= 0 && j >= 0 && j < s.chapters.length) {
+            const tmp = s.chapters[i]; s.chapters[i] = s.chapters[j]; s.chapters[j] = tmp;
+            persist(); render();
+          }
+          return;
+        }
+        const delCh = e.target.closest('[data-del-ch]');
+        if (delCh) {
+          const p = delCh.getAttribute('data-del-ch').split('|');
+          const s = getSubj(p[0]);
+          if (s) { s.chapters = s.chapters.filter((c) => c.id !== p[1]); persist(); render(); toast('Chapter deleted.'); }
+          return;
+        }
+        const spTab = e.target.closest('[data-spom-tab]');
+        if (spTab) { spomTab = spTab.getAttribute('data-spom-tab'); render(); return; }
+        const spHrs = e.target.closest('[data-spom-hrs]');
+        if (spHrs) {
+          const p = spHrs.getAttribute('data-spom-hrs').split('|');
+          const cur = S().spom.find((x) => x.id === p[0]);
+          if (cur) { cur.hours = Math.max(0, cur.hours + Number(p[1])); persist(); render(); }
+          return;
+        }
+        const ttV = e.target.closest('[data-tt-view]');
+        if (ttV) { ttView = ttV.getAttribute('data-tt-view'); render(); return; }
+        const sdt = e.target.closest('[data-set-daytype]');
+        if (sdt) { S().timetable.dateTypes[ttDate] = sdt.getAttribute('data-set-daytype'); persist(); render(); return; }
+        const goalBtn = e.target.closest('[data-set-goal]');
+        if (goalBtn) { S().dailyGoalHrs = Math.max(0.5, Number(goalBtn.getAttribute('data-set-goal')) || 4); persist(); render(); return; }
+        const delT = e.target.closest('[data-del-task]');
+        if (delT) { S().timetable.tasks = S().timetable.tasks.filter((t) => t.id !== delT.getAttribute('data-del-task')); persist(); render(); return; }
+        const compR = e.target.closest('[data-complete-rev]');
+        if (compR) {
+          const r = S().revisions.find((x) => x.id === compR.getAttribute('data-complete-rev'));
+          if (r) {
+            r.status = 'completed';
+            const nextIdx = Math.min(3, (r.stageIndex || 0) + 1);
+            const nextDue = addDaysISO(todayISO(), Math.max(1, Math.round(BASE_REV_INTERVALS[nextIdx] * (CONF_MULT[r.confidence || 3] || 1))));
+            S().revisions.push({ id: uid('rev'), key: r.key, subjectId: r.subjectId, chapterId: r.chapterId, subjectCode: r.subjectCode, chapterName: r.chapterName, stageIndex: nextIdx, confidence: r.confidence || 3, dueDate: nextDue, status: 'pending' });
+            persist(); toast('Revision completed & rescheduled.'); render();
+          }
+          return;
+        }
+        const delTest = e.target.closest('[data-del-test]');
+        if (delTest) { S().tests = S().tests.filter((t) => t.id !== delTest.getAttribute('data-del-test')); persist(); render(); return; }
+        const delLib = e.target.closest('[data-del-lib]');
+        if (delLib) { S().libraryItems = S().libraryItems.filter((l) => l.id !== delLib.getAttribute('data-del-lib')); persist(); render(); return; }
+      });
+
+      document.getElementById('app').addEventListener('change', (e) => {
+        if (e.target.matches('[data-toggle-task]')) {
+          const t = S().timetable.tasks.find((x) => x.id === e.target.getAttribute('data-toggle-task'));
+          if (t) { t.completed = e.target.checked; persist(); render(); }
+          return;
+        }
+        if (e.target.id === 'tt-date-input') { ttDate = e.target.value || todayISO(); render(); return; }
+        if (e.target.matches('[data-spom-field]')) {
+          const p = e.target.getAttribute('data-spom-field').split('|');
+          const cur = S().spom.find((x) => x.id === p[0]);
+          if (cur) { cur[p[1]] = e.target.value; persist(); render(); }
+          return;
+        }
+        if (e.target.id === 'focus-subj') { timer.subjectId = e.target.value; return; }
+        if (e.target.id === 'focus-work') { timer.workMin = Math.max(1, Number(e.target.value) || 25); if (!timer.running && timer.mode === 'Focus') timer.secLeft = timer.workMin * 60; render(); return; }
+        if (e.target.id === 'focus-break') { timer.breakMin = Math.max(1, Number(e.target.value) || 5); return; }
+      });
+
+      document.getElementById('app').addEventListener('input', (e) => {
+        if (e.target.id === 'global-search') {
+          sylSearch = e.target.value;
+          if (route !== 'syllabus') route = 'syllabus';
+          render();
+          const inp = document.getElementById('global-search');
+          if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+          return;
+        }
+        const id = e.target.id;
+        if (id === 'syl-search-input' || id === 'lib-search-input') {
+          const pos = e.target.selectionStart;
+          if (id === 'syl-search-input') sylSearch = e.target.value;
+          else libSearch = e.target.value;
+          render();
+          const box = document.getElementById(id);
+          box.focus();
+          box.setSelectionRange(pos, pos);
+        }
+      });
+
+      document.getElementById('modal-overlay').addEventListener('click', (e) => {
+        if (e.target.id === 'modal-overlay' || e.target.closest('[data-action="close-modal"]')) { closeModal(); return; }
+        const mn = e.target.closest('[data-more-nav]');
+        if (mn) { route = mn.getAttribute('data-more-nav'); closeModal(); render(); return; }
+        if (e.target.closest('[data-action="confirm-reset"]')) {
+          realState = createDefaultState(); isDemo = false; persist(); closeModal(); toast('Real data reset.'); render(); return;
+        }
+        const ms = e.target.closest('[data-modal-stage]');
+        if (ms) {
+          const form = document.getElementById('ch-form');
+          const ch = form ? getCh(form.getAttribute('data-subj'), form.getAttribute('data-ch')) : null;
+          if (ch) {
+            const k = ms.getAttribute('data-modal-stage');
+            ch.stages[k] = !ch.stages[k];
+            ms.classList.toggle('on', ch.stages[k]);
+            ms.textContent = (ch.stages[k] ? '✓ ' : '') + ALL_STAGES.find((x) => x.key === k).label;
+            if (REV_STAGES.some((x) => x.key === k) && ch.stages[k]) syncRevisionForChapter(getSubj(form.getAttribute('data-subj')), ch);
+            persist();
+          }
+          return;
+        }
+        if (e.target.closest('[data-action="modal-add-sub"]')) {
+          const form = document.getElementById('ch-form');
+          const ch = form ? getCh(form.getAttribute('data-subj'), form.getAttribute('data-ch')) : null;
+          const name = window.prompt('Subtopic name:');
+          if (ch && name && name.trim()) {
+            ch.subtopics.push({ id: uid('st'), title: name.trim(), done: false });
+            persist();
+            openChapterModal(form.getAttribute('data-subj'), ch.id);
+          }
+          return;
+        }
+        const sdel = e.target.closest('[data-modal-sub-del]');
+        if (sdel) {
+          const form = document.getElementById('ch-form');
+          const ch = form ? getCh(form.getAttribute('data-subj'), form.getAttribute('data-ch')) : null;
+          if (ch) { ch.subtopics = ch.subtopics.filter((x) => x.id !== sdel.getAttribute('data-modal-sub-del')); persist(); openChapterModal(form.getAttribute('data-subj'), ch.id); }
+          return;
+        }
+      });
+
+      document.getElementById('modal-overlay').addEventListener('change', (e) => {
+        if (e.target.id === 'tf-subj') {
+          const s = getSubj(e.target.value);
+          const sel = document.getElementById('tf-ch');
+          if (sel && s) sel.innerHTML = '<option value="">General</option>' + s.chapters.map((c) => `<option value="${c.id}">Ch ${esc(c.number)}: ${esc(c.name)}</option>`).join('');
+          return;
+        }
+        if (e.target.matches('[data-modal-sub-toggle]')) {
+          const form = document.getElementById('ch-form');
+          const ch = form ? getCh(form.getAttribute('data-subj'), form.getAttribute('data-ch')) : null;
+          const st = ch ? ch.subtopics.find((x) => x.id === e.target.getAttribute('data-modal-sub-toggle')) : null;
+          if (st) { st.done = e.target.checked; persist(); }
+        }
+      });
+
+      document.getElementById('modal-overlay').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const f = e.target;
+        if (f.id === 'ch-form') {
+          const subj = getSubj(f.getAttribute('data-subj'));
+          const chId = f.getAttribute('data-ch');
+          const ch = chId ? getCh(subj.id, chId) : null;
+          const data = {
+            number: f.number.value.trim(), name: f.name.value.trim(), status: f.status.value,
+            confidence: Number(f.confidence.value) || 0, estimatedHours: Number(f.est.value) || 0,
+            actualHours: Number(f.act.value) || 0, completionDate: f.completionDate.value,
+            nextRevisionDate: f.nextRevisionDate.value, notes: f.notes.value.trim(),
+          };
+          if (ch) { Object.assign(ch, data); if (data.confidence > 0) syncRevisionForChapter(subj, ch); }
+          else { subj.chapters.push(makeChapter(data.number, data.name, data)); }
+          persist(); closeModal(); render(); toast('Chapter saved.');
+          return;
+        }
+        if (f.id === 'task-form') {
+          S().timetable.tasks.push({
+            id: uid('t'), title: f.title.value.trim(), subjectId: f.subjectId.value, chapterId: f.chapterId.value,
+            date: f.date.value, durationHrs: Number(f.durationHrs.value) || 1, priority: f.priority.value, completed: false,
+          });
+          ttDate = f.date.value; persist(); closeModal(); render(); toast('Task added.');
+          return;
+        }
+        if (f.id === 'caps-form') {
+          Object.keys(DAY_TYPES).forEach((k) => { S().timetable.caps[k] = Number(f[k].value) || 0; });
+          persist(); closeModal(); render(); toast('Day caps updated.');
+          return;
+        }
+        if (f.id === 'spom-mock-form') {
+          const cur = S().spom.find((x) => x.id === f.getAttribute('data-id'));
+          if (cur) { cur.mocks.push({ id: uid('m'), label: f.label.value.trim(), score: Number(f.score.value) || 0, total: Number(f.total.value) || 100, date: todayISO() }); }
+          persist(); closeModal(); render(); toast('Mock logged.');
+          return;
+        }
+        if (f.id === 'test-form') {
+          S().tests.push({
+            id: uid('ts'), subjectId: f.subjectId.value, type: f.type.value, title: f.title.value.trim(),
+            score: Number(f.score.value) || 0, total: Number(f.total.value) || 100, minutes: Number(f.minutes.value) || 0,
+            mistakes: f.mistakes.value.trim(), weakAreas: f.weakAreas.value.trim(),
+            scheduledDate: f.scheduledDate.value || todayISO(), date: todayISO(),
+          });
+          persist(); closeModal(); render(); toast('Test saved.');
+          return;
+        }
+        if (f.id === 'lib-form') {
+          S().libraryItems.push({ id: uid('lib'), subjectId: f.subjectId.value, kind: f.kind.value, title: f.title.value.trim(), content: f.content.value.trim(), date: todayISO() });
+          persist(); closeModal(); render(); toast('Added to library.');
+        }
+      });
+
+      document.getElementById('import-input').addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.target.result);
+            const raw = parsed.data || parsed;
+            if (!raw || !Array.isArray(raw.subjects)) { toast('Invalid JSON backup.', true); return; }
+            realState = hydrateState(raw);
+            isDemo = false;
+            persist(); render(); toast('Backup imported.');
+          } catch (err) { toast('Failed to read JSON.', true); }
+        };
+        reader.readAsText(file);
+      });
+
+      /* -------------------------------------------------------------------
+         8. BOOTSTRAP (Zero SW/CDN calls on load)
+         ------------------------------------------------------------------- */
+      function init() {
+        const savedTheme = safeGet(THEME_KEY);
+        document.documentElement.classList.toggle('dark', savedTheme !== 'light');
+        loadInitialState();
+        render();
+
+        const TKEY = 'ca_os_timer';
+        let last = Date.now();
+        try {
+          const t = JSON.parse(safeGet(TKEY));
+          if (t) {
+            last = t.last || last;
+            delete t.last;
+            Object.assign(timer, t, { interval: null });
+            render();
+          }
+        } catch (e) { /* no saved timer */ }
+        const saveTimer = () => safeSet(TKEY, JSON.stringify(Object.assign({}, timer, { interval: null, last })));
+
+        timer.interval = setInterval(() => {
+          const now = Date.now();
+          const passed = timer.running ? Math.floor((now - last) / 1000) : 0;
+          if (!timer.running) last = now;
+          if (passed > 0) {
+            last += passed * 1000;
+            timer.secLeft -= passed;
+            if (timer.secLeft <= 0) {
+              timer.running = false;
+              if (timer.mode === 'Focus') {
+                S().focusSessions.push({ id: uid('f'), subjectId: timer.subjectId, chapterId: timer.chapterId, minutes: timer.workMin, completedAt: new Date().toISOString() });
+                persist(); toast('Focus session logged!');
+                timer.mode = 'Break'; timer.secLeft = timer.breakMin * 60;
+              } else {
+                timer.mode = 'Focus'; timer.secLeft = timer.workMin * 60;
+              }
+              if (route === 'focus' || route === 'dashboard') render();
+            } else {
+              const el = document.getElementById('focus-clock');
+              if (el) el.textContent = String(Math.floor(timer.secLeft / 60)).padStart(2, '0') + ':' + String(timer.secLeft % 60).padStart(2, '0');
+            }
+          }
+          saveTimer();
+        }, 1000);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    })();
+  </script>
+</body>
+</html>
